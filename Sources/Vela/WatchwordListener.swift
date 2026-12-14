@@ -56,40 +56,89 @@ final class WatchwordListener {
             log.info("Speech recognizer unavailable for \(self.locales.joined(separator: ", "), privacy: .public)")
             return false
         }
+        committed = ""
+        lastPartial = ""
+        generation += 1
+        beginTask(generation: generation)
+        return true
+    }
+
+    /// Text from earlier recognizer segments of this take. The recognizer
+    /// finalizes (or restarts its partials from scratch) after a pause or its
+    /// time limit, which used to wipe the preview; we bank each segment here
+    /// and keep appending to it instead.
+    private var committed = ""
+    private var lastPartial = ""
+    private var generation = 0
+    private let lock = NSLock()
+
+    private func join(_ a: String, _ b: String) -> String {
+        a.isEmpty ? b : (b.isEmpty ? a : a + " " + b)
+    }
+
+    private func beginTask(generation gen: Int) {
+        guard let recognizer else { return }
         let detectsWord = self.detectsWord
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true
+        lock.lock()
         self.request = request
+        lock.unlock()
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            guard let self, gen == self.generation else { return }
             if let error {
-                self?.log.error("Watchword recognition error: \(error.localizedDescription, privacy: .public)")
+                self.log.error("Watchword recognition error: \(error.localizedDescription, privacy: .public)")
             }
-            guard let result else { return }
-            let partial = result.bestTranscription.formattedString
-            let heard = partial.lowercased()
-            guard detectsWord, heard.contains(Self.word) else {
-                Task { @MainActor [weak self] in self?.onPartial?(partial) }
-                return
+            if let result {
+                let partial = result.bestTranscription.formattedString
+                if detectsWord, partial.lowercased().contains(Self.word) {
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.fired else { return }
+                        self.fired = true
+                        self.onDetected?()
+                    }
+                } else {
+                    // A partial that collapses to far less than before means a new segment began.
+                    if partial.count * 2 < self.lastPartial.count {
+                        self.committed = self.join(self.committed, self.lastPartial)
+                    }
+                    self.lastPartial = partial
+                    let shown = self.join(self.committed, partial)
+                    Task { @MainActor [weak self] in self?.onPartial?(shown) }
+                }
             }
-            Task { @MainActor [weak self] in
-                guard let self, !self.fired else { return }
-                self.fired = true
-                self.onDetected?()
+            if error != nil || result?.isFinal == true {
+                // Segment ended while the take is still going: bank it and start a fresh task.
+                self.committed = self.join(self.committed, self.lastPartial)
+                self.lastPartial = ""
+                self.lock.lock()
+                let stillRunning = self.request === request
+                self.lock.unlock()
+                if stillRunning {
+                    self.generation += 1
+                    self.beginTask(generation: self.generation)
+                }
             }
         }
-        return true
     }
 
     /// Feed a raw mic buffer — called on the audio thread, same as AudioRecorder.append.
     func append(_ buffer: AVAudioPCMBuffer) {
-        request?.append(buffer)
+        lock.lock()
+        let r = request
+        lock.unlock()
+        r?.append(buffer)
     }
 
     func stop() {
-        request?.endAudio()
-        task?.cancel()
+        generation += 1
+        lock.lock()
+        let r = request
         request = nil
+        lock.unlock()
+        r?.endAudio()
+        task?.cancel()
         task = nil
         recognizer = nil
     }

@@ -33,11 +33,12 @@ extension Color {
 // MARK: - Dashboard window
 
 enum DashboardPane: String, CaseIterable {
-    case history, voiceNotes, agentTranscripts, languages, modes, features, settings
+    case history, stats, voiceNotes, agentTranscripts, languages, modes, features, settings
 
     var label: String {
         switch self {
         case .history: return "History"
+        case .stats: return "Stats"
         case .voiceNotes: return "Voice Notes"
         case .agentTranscripts: return "Agent Transcripts"
         case .languages: return "Languages"
@@ -50,6 +51,7 @@ enum DashboardPane: String, CaseIterable {
     var symbol: String {
         switch self {
         case .history: return "clock.arrow.circlepath"
+        case .stats: return "chart.bar.xaxis"
         case .voiceNotes: return "waveform.badge.plus"
         case .agentTranscripts: return "play.rectangle.on.rectangle"
         case .languages: return "globe"
@@ -101,6 +103,7 @@ struct DashboardView: View {
         Group {
             switch pane {
             case .history: HistoryPane(history: history)
+            case .stats: StatsPane(history: history)
             case .voiceNotes: VoiceNotesPane()
             case .agentTranscripts: AgentTranscriptsPane()
             case .languages: LanguagesPane()

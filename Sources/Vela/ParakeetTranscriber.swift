@@ -114,9 +114,14 @@ actor ParakeetTranscriber {
             vocabulary: context,
             ctcModels: ctcModels,
             config: VocabularyRescorer.Config(
-                spotterRescueMinSimilarity: 0.30,
-                spotterRescueMultiWordMinSimilarity: 0.50
-            )
+                spotterRescueMinSimilarity: 0.55,
+                spotterRescueMultiWordMinSimilarity: 0.65
+            ),
+            // The library defaults swapped correctly heard words for vocabulary
+            // terms ("twist" -> "Tuist"). A zero acoustic boost and a stricter
+            // similarity gate keep a term in only when it truly sounds like it;
+            // explicit "misheard -> term" aliases still apply.
+            thresholds: .init(cbw: 0, minSimilarity: 0.7)
         )
         return await session.rescore(text: text, tokenTimings: timings, audioSamples: audio)
     }
