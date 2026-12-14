@@ -18,6 +18,8 @@ struct VoiceNoteRecord: Codable, Identifiable, Equatable {
     var turns: [ConversationTurn]? = nil
     /// User-given names, indexed by speaker number; missing/empty → "Speaker N".
     var speakerNames: [String]? = nil
+    /// Topic title written by the local AI model; nil until generated.
+    var aiTitle: String? = nil
 
     var isConversation: Bool { (turns?.count ?? 0) > 1 }
 
@@ -39,8 +41,9 @@ struct VoiceNoteRecord: Codable, Identifiable, Equatable {
         asConversation ? conversationText : Paragraphs.format(text)
     }
 
-    /// First few words of the transcript, used as the row title.
+    /// The AI topic title, or the first few words while it's being made.
     var title: String {
+        if let aiTitle, !aiTitle.isEmpty { return aiTitle }
         let words = text.split(whereSeparator: \.isWhitespace).prefix(6)
         var title = words.joined(separator: " ")
         while title.hasSuffix(".") || title.hasSuffix(",") || title.hasSuffix(":") {
@@ -103,6 +106,40 @@ final class VoiceNotesStore: ObservableObject {
         if fixed > 0 {
             log.info("Merged false speaker splits in \(fixed) note(s)")
             save()
+        }
+
+        // Title notes saved before AI titles existed.
+        for note in notes where note.aiTitle == nil { titleQueue.append(note.id) }
+        processTitles()
+    }
+
+    // MARK: AI titles
+
+    private var titleQueue: [UUID] = []
+    private var titling = false
+
+    private func processTitles() {
+        guard !titling, let id = titleQueue.first else { return }
+        titleQueue.removeFirst()
+        guard let note = notes.first(where: { $0.id == id }), note.aiTitle == nil else {
+            processTitles()
+            return
+        }
+        titling = true
+        Task {
+            do {
+                let title = try await OllamaCleanup.title(for: note.text)
+                if !title.isEmpty, let index = self.notes.firstIndex(where: { $0.id == id }) {
+                    self.notes[index].aiTitle = title
+                    self.save()
+                }
+            } catch {
+                self.log.error("Title generation failed: \(error.localizedDescription, privacy: .public)")
+                // No model available: stop, keep first-words titles for the rest.
+                if error as? LocalLLM.Failure == .notDownloaded { self.titleQueue.removeAll() }
+            }
+            self.titling = false
+            self.processTitles()
         }
     }
 
@@ -210,6 +247,8 @@ final class VoiceNotesStore: ObservableObject {
                 self.pending.removeAll { $0.id == job.id }
                 self.notes.insert(record, at: 0)
                 self.save()
+                self.titleQueue.insert(record.id, at: 0)
+                self.processTitles()
                 self.log.info("Transcribed \(job.url.lastPathComponent, privacy: .public): \(record.words) words from \(duration, format: .fixed(precision: 1))s")
             } catch {
                 self.log.error("Import failed for \(job.url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
